@@ -56,18 +56,61 @@ func TestParseWhois(t *testing.T) {
 }
 
 func TestParseWhoisDate(t *testing.T) {
+	day := time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC)
+	dt := time.Date(2026, 12, 14, 18, 56, 16, 0, time.UTC)
 	cases := map[string]time.Time{
-		"2026-12-14T18:56:16Z": time.Date(2026, 12, 14, 18, 56, 16, 0, time.UTC),
-		"2026-12-14":           time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
-		"14-Dec-2026":          time.Date(2026, 12, 14, 0, 0, 0, 0, time.UTC),
+		// date-only layouts
+		"2026-12-14":       day,
+		"2026/12/14":       day,
+		"2026.12.14":       day,
+		"20261214":         day,
+		"14-Dec-2026":      day,
+		"14-December-2026": day,
+		"14 Dec 2026":      day,
+		"14.12.2026":       day,
+		"14/12/2026":       day,
+		"14-12-2026":       day,
+		"January  1 2026":  time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), // padded day
+		// datetime layouts (UTC-equivalent zones)
+		"2026-12-14T18:56:16Z":     dt,
+		"2026-12-14T18:56:16.0Z":   dt,
+		"2026-12-14 18:56:16":      dt,
+		"2026.12.14 18:56:16":      dt,
+		"20261214185616":           dt,
+		"14-Dec-2026 18:56:16 UTC": dt,
+		"14-Dec-2026 18:56:16":     dt,
+		"14.12.2026 18:56:16":      dt,
+		"14/12/2026 18:56:16":      dt,
 	}
 	for in, want := range cases {
 		t.Run(in, func(t *testing.T) {
 			got, ok := parseWhoisDate(in)
 			assert.True(t, ok)
-			assert.Equal(t, want, got)
+			assert.True(t, want.Equal(got), "want %v got %v", want, got)
 		})
 	}
+
+	// Offset-bearing layouts: parsed zone is not time.UTC, so compare the
+	// instant, not the struct.
+	t.Run("numeric offset layouts", func(t *testing.T) {
+		for _, in := range []string{"2026-12-14T18:56:16-0000", "2026-12-14 18:56:16-00"} {
+			got, ok := parseWhoisDate(in)
+			require.True(t, ok, in)
+			assert.True(t, dt.Equal(got), "%s: want %v got %v", in, dt, got)
+		}
+	})
+
+	t.Run("single-digit day and month", func(t *testing.T) {
+		got, ok := parseWhoisDate("1.2.2026 18:56:16")
+		require.True(t, ok)
+		assert.Equal(t, time.Date(2026, 2, 1, 18, 56, 16, 0, time.UTC), got)
+	})
+
+	t.Run("day-first slash is not misparsed as month-first", func(t *testing.T) {
+		got, ok := parseWhoisDate("13/12/2026")
+		require.True(t, ok)
+		assert.Equal(t, time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC), got)
+	})
 
 	t.Run("unparseable", func(t *testing.T) {
 		_, ok := parseWhoisDate("not a date")

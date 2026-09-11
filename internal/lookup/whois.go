@@ -16,16 +16,37 @@ var (
 	whoisPort       = "43"
 )
 
-// whoisDateFormats covers the common expiry/created/updated layouts across
-// registries. RFC3339 (Verisign gTLDs) first, then bare dates.
+// whoisDateFormats covers expiry/created/updated layouts across registries.
+// Order matters: first match wins, so unambiguous layouts (RFC3339, ISO) come
+// before day-first ones. Only day-first day/month layouts are included (never
+// month-first), matching registry convention, so ambiguous strings like
+// 02/01/2006 are not silently misparsed.
 var whoisDateFormats = []string{
 	time.RFC3339,
+	time.RFC3339Nano,
+	"2006-01-02T15:04:05-0700",
 	"2006-01-02T15:04:05Z",
+	"2006-01-02T15:04:05.0Z",
+	"2006-01-02 15:04:05-07",
 	"2006-01-02 15:04:05",
-	"2006-01-02",
-	"02-Jan-2006",
+	"2006.01.02 15:04:05",
+	"2006/01/02",
 	"2006.01.02",
+	"2006-01-02",
+	"20060102150405",
+	"20060102",
+	"02-Jan-2006 15:04:05 UTC",
+	"02-Jan-2006 15:04:05",
+	"02-Jan-2006",
+	"02-January-2006",
+	"02 Jan 2006",
+	"January  2 2006",
+	"02.01.2006 15:04:05",
 	"02.01.2006",
+	"02/01/2006 15:04:05",
+	"02/01/2006",
+	"02-01-2006",
+	"2.1.2006 15:04:05",
 }
 
 // Field label -> which Result date it fills. Lowercased for matching.
