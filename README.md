@@ -19,6 +19,8 @@ Two scrape modes are served:
 
 Config is read from the `--config` file (YAML) and `DOMAIN_EXPORTER_*`
 environment variables; environment variables take precedence.
+An explicitly supplied config file must exist. Unknown configuration keys
+are rejected to catch misspellings at startup.
 
 | Key           | Env                            | Default | Description                                    |
 | ------------- | ------------------------------ | ------- | ---------------------------------------------- |
@@ -39,6 +41,13 @@ domains:
 Lookups are cached per domain for `cache_ttl` so frequent scrapes do not hammer
 WHOIS/RDAP servers. Both successful and failed lookups are cached, and
 concurrent lookups for the same domain are collapsed into one upstream request.
+Canceled and timed-out lookups are not cached. Requests waiting for an existing
+lookup respect their own cancellation and timeout.
+
+Timeout must be positive. Targets must be DNS hostnames, without a scheme,
+port, or path; use punycode for internationalized names. Domain names are
+lowercased and a trailing dot is removed. Duplicate configured domains are
+probed once. Invalid `/probe` targets return HTTP 400.
 
 ## Metrics
 

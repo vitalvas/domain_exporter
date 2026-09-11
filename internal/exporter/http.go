@@ -3,6 +3,7 @@ package exporter
 import (
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -22,8 +23,10 @@ func Serve(cfg *config.Config) error {
 	)
 
 	srv := &http.Server{
-		Addr:    cfg.ListenAddr,
-		Handler: Handler(cfg.Domains, cfg.Timeout, cfg.CacheTTL),
+		Addr:              cfg.ListenAddr,
+		Handler:           Handler(cfg.Domains, cfg.Timeout, cfg.CacheTTL),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 	return srv.ListenAndServe()
 }
@@ -36,21 +39,32 @@ func Handler(domains []string, timeout, cacheTTL time.Duration) http.Handler {
 	mux := http.NewServeMux()
 
 	if len(domains) > 0 {
-		reg := prometheus.NewRegistry()
-		reg.MustRegister(NewCollector(domains, timeout, cache.Get))
-		mux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
+		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+			serveMetrics(w, r, domains, timeout, cache.Get)
+		})
 	}
 
 	mux.HandleFunc("/probe", func(w http.ResponseWriter, r *http.Request) {
-		target := r.URL.Query().Get("target")
-		if target == "" {
-			http.Error(w, "missing target parameter", http.StatusBadRequest)
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil || len(query["target"]) != 1 {
+			http.Error(w, "provide exactly one target in a valid query string", http.StatusBadRequest)
 			return
 		}
-		reg := prometheus.NewRegistry()
-		reg.MustRegister(NewCollector([]string{target}, timeout, cache.Get))
-		promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+		target, err := lookup.NormalizeDomain(query.Get("target"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		serveMetrics(w, r, []string{target}, timeout, cache.Get)
 	})
 
 	return mux
+}
+
+func serveMetrics(w http.ResponseWriter, r *http.Request, domains []string, timeout time.Duration, fn lookup.Func) {
+	reg := prometheus.NewRegistry()
+	c := NewCollector(domains, timeout, fn)
+	c.ctx = r.Context()
+	reg.MustRegister(c)
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, r)
 }

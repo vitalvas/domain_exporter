@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const verisignResponse = `   Domain Name: VITALVAS.COM
+const verisignResponse = `   Domain Name: EXAMPLE.COM
    Registry Domain ID: 1692118922_DOMAIN_COM-VRSN
    Registrar WHOIS Server: whois.godaddy.com
    Registrar URL: http://www.godaddy.com
@@ -148,6 +148,15 @@ func TestMerge(t *testing.T) {
 	assert.Equal(t, []string{"ns.example.com"}, dst.Nameservers)
 }
 
+func TestMergeDNSSEC(t *testing.T) {
+	res := parseWhois("Domain Name: example.com\n")
+	merge(res, parseWhois("DNSSEC: signedDelegation\n"))
+	assert.True(t, res.DNSSEC)
+	res = parseWhois("DNSSEC: unsigned\n")
+	merge(res, parseWhois("DNSSEC: signedDelegation\n"))
+	assert.False(t, res.DNSSEC, "explicit registry data wins")
+}
+
 // fakeWhois starts a local TCP server on 127.0.0.1 that replies with the body
 // keyed by the queried domain (case-insensitive). It rewrites whoisPort and
 // ianaWhoisServer so all lookup queries hit it, restoring both on cleanup.
@@ -222,4 +231,59 @@ func TestWhoisLookup(t *testing.T) {
 		_, err := whoisLookup(ctx, "weird.tld")
 		require.Error(t, err)
 	})
+}
+
+func TestWhoisRejectsNonRecords(t *testing.T) {
+	for _, body := range []string{"", "Rate limit exceeded", "Error: service unavailable"} {
+		t.Run(body, func(t *testing.T) {
+			fakeWhois(t, map[string]string{"example.com": withReferral("127.0.0.1", body)})
+			_, err := whoisLookup(context.Background(), "example.com")
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrNotRegistered)
+		})
+	}
+	assert.False(t, isNoMatch(strings.Join([]string{verisignResponse, "Remarks: contact not found in directory\n"}, "")))
+	assert.True(t, isNoMatch("Status:     AVAILABLE\n"))
+}
+
+func TestWhoisQueryCancellation(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+	orig := whoisPort
+	whoisPort = port
+	defer func() { whoisPort = orig }()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := whoisQuery(ctx, "127.0.0.1", "example.com"); done <- err }()
+	conn, err := ln.Accept()
+	require.NoError(t, err)
+	defer conn.Close()
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(time.Second):
+		t.Fatal("WHOIS connection did not close on cancellation")
+	}
+}
+
+func TestWhoisByteLimit(t *testing.T) {
+	for _, body := range []string{
+		strings.Repeat("x\r\n", maxResponseBytes/3+1),
+		strings.Repeat("x", maxResponseBytes+1),
+	} {
+		fakeWhois(t, map[string]string{"example.com": body})
+		_, err := whoisQuery(context.Background(), "127.0.0.1", "example.com")
+		require.ErrorContains(t, err, "response too large")
+	}
+}
+
+func TestWhoisRejectsDifferentDomain(t *testing.T) {
+	fakeWhois(t, map[string]string{"example.com": withReferral("127.0.0.1", strings.Replace(verisignResponse, "EXAMPLE.COM", "OTHER.COM", 1))})
+	_, err := whoisLookup(context.Background(), "example.com")
+	require.ErrorContains(t, err, "does not match")
 }

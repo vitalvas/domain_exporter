@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"sort"
 	"strings"
 	"testing"
@@ -147,4 +148,34 @@ func TestEmit(t *testing.T) {
 			assert.NotContains(t, l, "domain_updated_timestamp")
 		}
 	})
+}
+
+func TestDuplicateMetrics(t *testing.T) {
+	calls := 0
+	c := NewCollector([]string{"example.com", "EXAMPLE.COM."}, time.Second, func(context.Context, string) (*lookup.Result, error) {
+		calls++
+		return &lookup.Result{Registered: true, Nameservers: []string{"ns.example.com", "NS.EXAMPLE.COM."}, Statuses: []string{"ok", " ok "}}, nil
+	})
+	r := prometheus.NewPedanticRegistry()
+	require.NoError(t, r.Register(c))
+	_, err := r.Gather()
+	require.NoError(t, err)
+	assert.Equal(t, 1, calls)
+}
+
+func TestInvalidUpstreamLabelsDoNotPanic(t *testing.T) {
+	lines := collect("example.com", &lookup.Result{
+		Registered:  true,
+		Nameservers: []string{"ns.example.com", "ns.\xff.com"},
+		Statuses:    []string{"ok", "bad\xff"},
+	}, nil, 0)
+	assert.Contains(t, lines, "domain_nameserver_info{domain=example.com,nameserver=ns.example.com} 1")
+	assert.Contains(t, lines, "domain_status_info{domain=example.com,status=ok} 1")
+	for _, line := range lines {
+		assert.NotContains(t, line, "\xff")
+	}
+}
+
+func TestNilResult(t *testing.T) {
+	assert.Contains(t, collect("example.com", nil, nil, 0), "domain_probe_success{domain=example.com} 0")
 }

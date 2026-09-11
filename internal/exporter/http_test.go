@@ -1,8 +1,12 @@
 package exporter
 
 import (
+	"context"
+	"fmt"
+	"github.com/vitalvas/domain_exporter/internal/lookup"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -24,4 +28,28 @@ func TestHandler(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 
+}
+
+func TestProbeRejectsInvalidTarget(t *testing.T) {
+	h := Handler(nil, time.Second, time.Hour)
+	for _, target := range []string{"https://example.com", "example.com\r\nother.com", "example.com?x=y", "127.0.0.1"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/probe?target=%s", url.QueryEscape(target)), nil))
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	}
+	for _, query := range []string{"target=example.com&target=other.com", "target=example.com&broken=%zz", "target=example.com;other.com"} {
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/probe?%s", query), nil))
+		assert.Equal(t, http.StatusBadRequest, w.Code)
+	}
+}
+
+func TestMetricsPropagateRequestCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r := httptest.NewRequest(http.MethodGet, "/metrics", nil).WithContext(ctx)
+	serveMetrics(httptest.NewRecorder(), r, []string{"example.com"}, time.Hour, func(ctx context.Context, _ string) (*lookup.Result, error) {
+		assert.ErrorIs(t, ctx.Err(), context.Canceled)
+		return nil, ctx.Err()
+	})
 }

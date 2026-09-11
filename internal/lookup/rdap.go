@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -16,9 +18,12 @@ var rdapBaseURL = "https://rdap.org/domain/"
 // often rate-limited or blocked.
 const userAgent = "Mozilla/5.0 (compatible; domain_exporter/1.0; +https://github.com/vitalvas/domain_exporter)"
 
+const maxResponseBytes = 2 * 1024 * 1024
+
 // rdapError is the RFC 9083 error object. rdap.org uses this title when the
 // TLD has no RDAP service, which is not the same as a missing domain.
 type rdapError struct {
+	Code  int    `json:"errorCode"`
 	Title string `json:"title"`
 }
 
@@ -28,7 +33,9 @@ func (e rdapError) noService() bool {
 
 // rdapResponse follows RFC 9083.
 type rdapResponse struct {
-	Events []struct {
+	ObjectClassName string `json:"objectClassName"`
+	LDHName         string `json:"ldhName"`
+	Events          []struct {
 		Action string `json:"eventAction"`
 		Date   string `json:"eventDate"`
 	} `json:"events"`
@@ -46,7 +53,7 @@ func rdapLookup(ctx context.Context, domain string) (*Result, error) {
 }
 
 func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+domain, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+url.PathEscape(domain), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -58,6 +65,16 @@ func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) 
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
+		return nil, fmt.Errorf("rdap: unexpected status %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("rdap: read: %w", err)
+	}
+	if len(body) > maxResponseBytes {
+		return nil, fmt.Errorf("rdap: response too large")
+	}
 
 	if resp.StatusCode == http.StatusNotFound {
 		// rdap.org answers 404 for two different things: a domain that is not
@@ -65,19 +82,27 @@ func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) 
 		// service for. Only the former is ErrNotRegistered; the latter must
 		// fall through to WHOIS.
 		var e rdapError
-		_ = json.NewDecoder(resp.Body).Decode(&e)
+		if err := json.Unmarshal(body, &e); err != nil {
+			return nil, fmt.Errorf("rdap: invalid error response: %w", err)
+		}
+		if e.Code != http.StatusNotFound {
+			return nil, fmt.Errorf("rdap: missing or inconsistent error code")
+		}
 		if e.noService() {
 			return nil, fmt.Errorf("rdap: no service for %q", domain)
 		}
 		return &Result{Source: SourceRDAP, Registered: false}, ErrNotRegistered
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("rdap: unexpected status %d", resp.StatusCode)
-	}
-
 	var raw rdapResponse
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, fmt.Errorf("rdap: decode: %w", err)
+	}
+	if raw.ObjectClassName != "domain" {
+		return nil, fmt.Errorf("rdap: response is not a domain object")
+	}
+	name, err := NormalizeDomain(raw.LDHName)
+	if err != nil || name != domain {
+		return nil, fmt.Errorf("rdap: response domain %q does not match %q", raw.LDHName, domain)
 	}
 
 	res := &Result{

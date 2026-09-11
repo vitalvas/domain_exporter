@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,8 @@ func withReferral(server, body string) string {
 }
 
 const rdapBody = `{
+  "objectClassName": "domain",
+  "ldhName": "example.com",
   "events": [
     {"eventAction": "registration", "eventDate": "2011-12-14T18:56:16Z"},
     {"eventAction": "last changed", "eventDate": "2026-05-15T05:47:28Z"},
@@ -66,6 +69,7 @@ func TestRDAPParse(t *testing.T) {
 	t.Run("not registered returns ErrNotRegistered", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errorCode":404,"title":"Not Found"}`))
 		}))
 		defer srv.Close()
 
@@ -96,4 +100,29 @@ func TestRDAPParse(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, ErrNotRegistered))
 	})
+}
+
+func TestRDAPRejectsInvalidResponses(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		status int
+	}{
+		{"{}", 200}, {"null", 200}, {`{"objectClassName":"entity"}`, 200},
+		{fmt.Sprintf("%s trailing", rdapBody), 200}, {strings.Repeat("x", maxResponseBytes+1), 200},
+		{"<html>proxy not found</html>", 404},
+		{"", 404}, {"{}", 404}, {"null", 404}, {`{"errorCode":500}`, 404},
+		{`{"objectClassName":"domain"}`, 200},
+		{strings.Replace(rdapBody, `"ldhName": "example.com"`, `"ldhName": "other.com"`, 1), 200},
+	} {
+		t.Run(fmt.Sprintf("%d-%.30s", tc.status, tc.body), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			_, err := rdapLookupAt(context.Background(), baseURL(srv), "example.com")
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrNotRegistered)
+		})
+	}
 }

@@ -30,15 +30,23 @@ type Result struct {
 	DNSSEC      bool
 	Nameservers []string
 	Statuses    []string
+	dnssecKnown bool
 }
 
 // Lookup resolves a domain: RDAP first, WHOIS on RDAP failure. A returned
 // ErrNotRegistered is authoritative (the domain is available) and carries a
 // Result with Registered=false and the Source that determined it.
 func Lookup(ctx context.Context, domain string) (*Result, error) {
+	domain, err := NormalizeDomain(domain)
+	if err != nil {
+		return nil, err
+	}
 	res, err := rdapLookup(ctx, domain)
 	if err == nil || errors.Is(err, ErrNotRegistered) {
 		return res, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// RDAP transport/parse failure: fall back to WHOIS.

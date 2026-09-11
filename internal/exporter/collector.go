@@ -4,7 +4,9 @@ package exporter
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/vitalvas/domain_exporter/internal/lookup"
@@ -27,12 +29,24 @@ type Collector struct {
 	domains  []string
 	timeout  time.Duration
 	lookupFn lookup.Func
+	ctx      context.Context
 }
 
 // NewCollector builds a collector that resolves domains via lookupFn (typically
 // a shared *lookup.Cache so scrapes reuse results instead of re-querying).
 func NewCollector(domains []string, timeout time.Duration, lookupFn lookup.Func) *Collector {
-	return &Collector{domains: domains, timeout: timeout, lookupFn: lookupFn}
+	unique := make([]string, 0, len(domains))
+	seen := make(map[string]bool)
+	for _, domain := range domains {
+		if normalized, err := lookup.NormalizeDomain(domain); err == nil {
+			domain = normalized
+		}
+		if !seen[domain] {
+			unique = append(unique, domain)
+			seen[domain] = true
+		}
+	}
+	return &Collector{domains: unique, timeout: timeout, lookupFn: lookupFn, ctx: context.Background()}
 }
 
 func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
@@ -50,7 +64,7 @@ func (c *Collector) Describe(ch chan<- *prometheus.Desc) {
 
 func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 	for _, d := range c.domains {
-		ctx, cancel := context.WithTimeout(context.Background(), c.timeout)
+		ctx, cancel := context.WithTimeout(c.ctx, c.timeout)
 		start := time.Now()
 		res, err := c.lookupFn(ctx, d)
 		emit(ch, d, res, err, time.Since(start).Seconds())
@@ -61,7 +75,7 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 func emit(ch chan<- prometheus.Metric, domain string, res *lookup.Result, err error, dur float64) {
 	ch <- prometheus.MustNewConstMetric(descDuration, prometheus.GaugeValue, dur, domain)
 
-	if err != nil && !errors.Is(err, lookup.ErrNotRegistered) {
+	if res == nil || err != nil && !errors.Is(err, lookup.ErrNotRegistered) {
 		ch <- prometheus.MustNewConstMetric(descSuccess, prometheus.GaugeValue, 0, domain)
 		return
 	}
@@ -78,10 +92,25 @@ func emit(ch chan<- prometheus.Metric, domain string, res *lookup.Result, err er
 	emitTime(ch, descCreated, res.Created, domain)
 	emitTime(ch, descUpdated, res.Updated, domain)
 
+	seenNS := make(map[string]bool)
 	for _, ns := range res.Nameservers {
+		if !utf8.ValidString(ns) {
+			continue
+		}
+		ns = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(ns)), ".")
+		if ns == "" || seenNS[ns] {
+			continue
+		}
+		seenNS[ns] = true
 		ch <- prometheus.MustNewConstMetric(descNS, prometheus.GaugeValue, 1, domain, ns)
 	}
+	seenStatus := make(map[string]bool)
 	for _, s := range res.Statuses {
+		s = strings.TrimSpace(s)
+		if s == "" || !utf8.ValidString(s) || seenStatus[s] {
+			continue
+		}
+		seenStatus[s] = true
 		ch <- prometheus.MustNewConstMetric(descStatus, prometheus.GaugeValue, 1, domain, s)
 	}
 }

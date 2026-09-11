@@ -53,6 +53,7 @@ func TestLookup(t *testing.T) {
 	t.Run("RDAP not-registered is authoritative, no WHOIS fallback", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"errorCode":404,"title":"Not Found"}`))
 		}))
 		defer srv.Close()
 

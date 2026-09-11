@@ -2,6 +2,7 @@ package lookup
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"time"
 
@@ -24,7 +25,7 @@ type Cache struct {
 	fn    Func
 	arc   *arccache.ARC[string, entry]
 	mu    sync.Mutex
-	locks map[string]*sync.Mutex // per-domain lock to dedupe concurrent misses
+	locks map[string]chan struct{} // active lookups only
 }
 
 // NewCache wraps fn with a TTL cache; ttl <= 0 disables caching.
@@ -33,13 +34,16 @@ func NewCache(fn Func, ttl time.Duration) *Cache {
 		ttl:   ttl,
 		fn:    fn,
 		arc:   arccache.New[string, entry](1024),
-		locks: make(map[string]*sync.Mutex),
+		locks: make(map[string]chan struct{}),
 	}
 }
 
 // Get serves a fresh cached result, else performs the lookup. Only one lookup
 // per domain runs at a time; racing callers wait and share the result.
 func (c *Cache) Get(ctx context.Context, domain string) (*Result, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if c.ttl <= 0 {
 		return c.fn(ctx, domain)
 	}
@@ -48,29 +52,39 @@ func (c *Cache) Get(ctx context.Context, domain string) (*Result, error) {
 		return e.res, e.err
 	}
 
-	// Serialize misses per domain so only one caller hits upstream.
-	lock := c.lockFor(domain)
-	lock.Lock()
-	defer lock.Unlock()
-
-	// Re-check: another caller may have populated the cache while we waited.
-	if e, ok := c.arc.Get(domain); ok {
-		return e.res, e.err
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		c.mu.Lock()
+		if e, ok := c.arc.Get(domain); ok {
+			c.mu.Unlock()
+			return e.res, e.err
+		}
+		if done, ok := c.locks[domain]; ok {
+			c.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-done:
+				continue
+			}
+		}
+		c.locks[domain] = make(chan struct{})
+		c.mu.Unlock()
+		break
 	}
+	defer func() {
+		c.mu.Lock()
+		close(c.locks[domain])
+		delete(c.locks, domain)
+		c.mu.Unlock()
+	}()
 
 	res, err := c.fn(ctx, domain)
-	c.arc.Set(domain, entry{res: res, err: err}, c.ttl)
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		c.arc.Set(domain, entry{res: res, err: err}, c.ttl)
+	}
 
 	return res, err
-}
-
-func (c *Cache) lockFor(domain string) *sync.Mutex {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	l, ok := c.locks[domain]
-	if !ok {
-		l = &sync.Mutex{}
-		c.locks[domain] = l
-	}
-	return l
 }

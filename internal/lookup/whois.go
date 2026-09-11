@@ -1,9 +1,9 @@
 package lookup
 
 import (
-	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"strings"
 	"time"
@@ -79,13 +79,20 @@ func whoisLookup(ctx context.Context, domain string) (*Result, error) {
 	}
 
 	res := parseWhois(raw)
+	if err := checkWhoisDomain(raw, domain); err != nil {
+		return nil, err
+	}
+	if findField(raw, "domain name") == "" && findField(raw, "domain") == "" &&
+		res.Created.IsZero() && res.Expiry.IsZero() && len(res.Nameservers) == 0 {
+		return nil, fmt.Errorf("whois: response contains no registration record")
+	}
 	res.Source = SourceWHOIS
 	res.Registered = true
 
 	// Follow registrar referral only when the registry response lacked expiry.
 	if res.Expiry.IsZero() {
 		if ref := findField(raw, "registrar whois server"); ref != "" && ref != server {
-			if raw2, err := whoisQuery(ctx, ref, domain); err == nil {
+			if raw2, err := whoisQuery(ctx, ref, domain); err == nil && checkWhoisDomain(raw2, domain) == nil && !isNoMatch(raw2) {
 				merge(res, parseWhois(raw2))
 			}
 		}
@@ -105,13 +112,20 @@ func ianaReferral(ctx context.Context, domain string) (string, error) {
 	return "", fmt.Errorf("whois: no IANA referral for %q", domain)
 }
 
-func whoisQuery(ctx context.Context, server, domain string) (string, error) {
+func whoisQuery(ctx context.Context, server, domain string) (raw string, err error) {
+	defer func() {
+		if ctx.Err() != nil {
+			raw, err = "", ctx.Err()
+		}
+	}()
 	var d net.Dialer
 	conn, err := d.DialContext(ctx, "tcp", net.JoinHostPort(server, whoisPort))
 	if err != nil {
 		return "", err
 	}
 	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
 
 	if deadline, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(deadline)
@@ -121,17 +135,27 @@ func whoisQuery(ctx context.Context, server, domain string) (string, error) {
 		return "", err
 	}
 
-	var b strings.Builder
-	sc := bufio.NewScanner(conn)
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for sc.Scan() {
-		b.WriteString(sc.Text())
-		b.WriteByte('\n')
-	}
-	if err := sc.Err(); err != nil {
+	body, err := io.ReadAll(io.LimitReader(conn, maxResponseBytes+1))
+	if err != nil {
 		return "", err
 	}
-	return b.String(), nil
+	if len(body) > maxResponseBytes {
+		return "", fmt.Errorf("whois: response too large")
+	}
+	return string(body), nil
+}
+
+// A response naming a different domain must not populate this domain's metrics.
+func checkWhoisDomain(raw, domain string) error {
+	for _, key := range []string{"domain name", "domain"} {
+		if name := findField(raw, key); name != "" {
+			normalized, err := NormalizeDomain(name)
+			if err != nil || normalized != domain {
+				return fmt.Errorf("whois: response domain %q does not match %q", name, domain)
+			}
+		}
+	}
+	return nil
 }
 
 func parseWhois(raw string) *Result {
@@ -157,6 +181,7 @@ func parseWhois(raw string) *Result {
 			}
 		case "dnssec":
 			res.DNSSEC = isSigned(val)
+			res.dnssecKnown = true
 		}
 
 		if which, ok := whoisDateLabels[key]; ok {
@@ -177,6 +202,10 @@ func parseWhois(raw string) *Result {
 
 // merge fills zero-value fields of dst from a registrar-referral response.
 func merge(dst, src *Result) {
+	if !dst.dnssecKnown && src.dnssecKnown {
+		dst.DNSSEC = src.DNSSEC
+		dst.dnssecKnown = true
+	}
 	if dst.Expiry.IsZero() {
 		dst.Expiry = src.Expiry
 	}
@@ -232,10 +261,15 @@ func isSigned(val string) bool {
 }
 
 func isNoMatch(raw string) bool {
-	l := strings.ToLower(raw)
-	for _, m := range []string{"no match", "not found", "no data found", "no entries found", "status: available", "status: free"} {
-		if strings.Contains(l, m) {
+	for _, line := range strings.Split(strings.ToLower(raw), "\n") {
+		line = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "%"))
+		if key, value, ok := splitField(line); ok && key == "status" && (value == "available" || value == "free") {
 			return true
+		}
+		for _, m := range []string{"no match", "not found", "no data found", "no entries found"} {
+			if line == m || strings.HasPrefix(line, fmt.Sprintf("%s ", m)) || strings.HasPrefix(line, fmt.Sprintf("%s:", m)) || line == fmt.Sprintf("%s.", m) {
+				return true
+			}
 		}
 	}
 	return false

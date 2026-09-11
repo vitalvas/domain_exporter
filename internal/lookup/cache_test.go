@@ -104,3 +104,46 @@ func TestCache(t *testing.T) {
 		assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "singleflight per domain")
 	})
 }
+
+func TestCacheCanceledWaiterAndCleanup(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	c := NewCache(func(context.Context, string) (*Result, error) {
+		close(started)
+		<-release
+		return &Result{Registered: true}, nil
+	}, time.Hour)
+	done := make(chan struct{})
+	go func() { defer close(done); _, _ = c.Get(context.Background(), "example.com") }()
+	<-started
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	waiter := make(chan error, 1)
+	go func() { _, err := c.Get(ctx, "example.com"); waiter <- err }()
+	select {
+	case err := <-waiter:
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	case <-time.After(time.Second):
+		t.Error("cache waiter ignored its deadline")
+	}
+	close(release)
+	<-done
+	c.mu.Lock()
+	assert.Empty(t, c.locks)
+	c.mu.Unlock()
+}
+
+func TestCacheDoesNotCacheCancellation(t *testing.T) {
+	calls := 0
+	c := NewCache(func(context.Context, string) (*Result, error) {
+		calls++
+		if calls == 1 {
+			return nil, context.Canceled
+		}
+		return &Result{Registered: true}, nil
+	}, time.Hour)
+	_, err := c.Get(context.Background(), "example.com")
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = c.Get(context.Background(), "example.com")
+	require.NoError(t, err)
+	assert.Equal(t, 2, calls)
+}
