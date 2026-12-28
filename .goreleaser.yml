@@ -41,6 +41,12 @@ nfpms:
     section: utils
     priority: optional
     contents:
+      - dst: /etc/domain-exporter
+        type: dir
+        file_info:
+          mode: 0755
+          owner: root
+          group: root
       - src: packaging/lib/systemd/system/domain-exporter.service
         dst: /lib/systemd/system/domain-exporter.service
         file_info:
