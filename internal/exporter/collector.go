@@ -3,12 +3,13 @@ package exporter
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"strings"
 	"time"
 	"unicode/utf8"
 
-	"github.com/prometheus/client_golang/prometheus"
 	"go.vitalvas.com/domain_exporter/internal/lookup"
+	"go.vitalvas.com/gokit/prometheus"
 )
 
 var (
@@ -72,21 +73,21 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 }
 
 func emit(ch chan<- prometheus.Metric, domain string, res *lookup.Result, err error, dur float64) {
-	ch <- prometheus.MustNewConstMetric(descDuration, prometheus.GaugeValue, dur, domain)
+	sendGauge(ch, descDuration, dur, domain)
 
 	if res == nil || err != nil && !errors.Is(err, lookup.ErrNotRegistered) {
-		ch <- prometheus.MustNewConstMetric(descSuccess, prometheus.GaugeValue, 0, domain)
+		sendGauge(ch, descSuccess, 0, domain)
 		return
 	}
-	ch <- prometheus.MustNewConstMetric(descSuccess, prometheus.GaugeValue, 1, domain)
-	ch <- prometheus.MustNewConstMetric(descRegistered, prometheus.GaugeValue, boolVal(res.Registered), domain)
-	ch <- prometheus.MustNewConstMetric(descSource, prometheus.GaugeValue, 1, domain, string(res.Source))
+	sendGauge(ch, descSuccess, 1, domain)
+	sendGauge(ch, descRegistered, boolVal(res.Registered), domain)
+	sendGauge(ch, descSource, 1, domain, string(res.Source))
 
 	if !res.Registered {
 		return
 	}
 
-	ch <- prometheus.MustNewConstMetric(descDNSSEC, prometheus.GaugeValue, boolVal(res.DNSSEC), domain)
+	sendGauge(ch, descDNSSEC, boolVal(res.DNSSEC), domain)
 	emitTime(ch, descExpiry, res.Expiry, domain)
 	emitTime(ch, descCreated, res.Created, domain)
 	emitTime(ch, descUpdated, res.Updated, domain)
@@ -101,7 +102,7 @@ func emit(ch chan<- prometheus.Metric, domain string, res *lookup.Result, err er
 			continue
 		}
 		seenNS[ns] = true
-		ch <- prometheus.MustNewConstMetric(descNS, prometheus.GaugeValue, 1, domain, ns)
+		sendGauge(ch, descNS, 1, domain, ns)
 	}
 	seenStatus := make(map[string]bool)
 	for _, s := range res.Statuses {
@@ -110,7 +111,7 @@ func emit(ch chan<- prometheus.Metric, domain string, res *lookup.Result, err er
 			continue
 		}
 		seenStatus[s] = true
-		ch <- prometheus.MustNewConstMetric(descStatus, prometheus.GaugeValue, 1, domain, s)
+		sendGauge(ch, descStatus, 1, domain, s)
 	}
 }
 
@@ -118,7 +119,16 @@ func emitTime(ch chan<- prometheus.Metric, desc *prometheus.Desc, t time.Time, d
 	if t.IsZero() {
 		return
 	}
-	ch <- prometheus.MustNewConstMetric(desc, prometheus.GaugeValue, float64(t.Unix()), domain)
+	sendGauge(ch, desc, float64(t.Unix()), domain)
+}
+
+func sendGauge(ch chan<- prometheus.Metric, desc *prometheus.Desc, value float64, labelValues ...string) {
+	metric, err := prometheus.NewConstMetric(desc, prometheus.GaugeValue, value, labelValues...)
+	if err != nil {
+		slog.Error("failed to build metric", "error", err)
+		return
+	}
+	ch <- metric
 }
 
 func boolVal(b bool) float64 {

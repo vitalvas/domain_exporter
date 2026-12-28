@@ -44,6 +44,19 @@ func TestProbeRejectsInvalidTarget(t *testing.T) {
 	}
 }
 
+func TestServeMetrics(t *testing.T) {
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	serveMetrics(w, r, []string{"example.com"}, time.Second, func(context.Context, string) (*lookup.Result, error) {
+		return &lookup.Result{Source: lookup.SourceRDAP, Registered: true}, nil
+	})
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Header().Get("Content-Type"), "text/plain")
+	assert.Contains(t, w.Body.String(), "# TYPE domain_registered gauge\n")
+	assert.Contains(t, w.Body.String(), "domain_registered{domain=\"example.com\"} 1\n")
+}
+
 func TestMetricsPropagateRequestCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

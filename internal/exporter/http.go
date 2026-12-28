@@ -6,10 +6,9 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.vitalvas.com/domain_exporter/internal/config"
 	"go.vitalvas.com/domain_exporter/internal/lookup"
+	"go.vitalvas.com/gokit/prometheus"
 )
 
 // Serve builds the handler from cfg and blocks serving HTTP until the server
@@ -65,6 +64,10 @@ func serveMetrics(w http.ResponseWriter, r *http.Request, domains []string, time
 	reg := prometheus.NewRegistry()
 	c := NewCollector(domains, timeout, fn)
 	c.ctx = r.Context()
-	reg.MustRegister(c)
-	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, r)
+	if err := reg.Register(c); err != nil {
+		slog.ErrorContext(r.Context(), "failed to register collector", "error", err)
+		http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+		return
+	}
+	prometheus.HandlerFor(reg, prometheus.HandlerOpts{}).ServeHTTP(w, r)
 }
