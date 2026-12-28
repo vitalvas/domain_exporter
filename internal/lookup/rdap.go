@@ -11,30 +11,23 @@ import (
 	"time"
 )
 
-// rdapBaseURL is a var so tests can redirect RDAP lookups to a local server.
-var rdapBaseURL = "https://rdap.org/domain/"
-
 // userAgent identifies the exporter to RDAP servers; the default Go UA is
 // often rate-limited or blocked.
 const userAgent = "Mozilla/5.0 (compatible; domain_exporter/1.0; +https://github.com/vitalvas/domain_exporter)"
 
 const maxResponseBytes = 2 * 1024 * 1024
 
-// rdapError is the RFC 9083 error object. rdap.org uses this title when the
-// TLD has no RDAP service, which is not the same as a missing domain.
+// rdapError is the RFC 9083 error object.
 type rdapError struct {
-	Code  int    `json:"errorCode"`
-	Title string `json:"title"`
-}
-
-func (e rdapError) noService() bool {
-	return strings.Contains(strings.ToLower(e.Title), "no rdap service")
+	Code int `json:"errorCode"`
 }
 
 // rdapResponse follows RFC 9083.
 type rdapResponse struct {
-	ObjectClassName string `json:"objectClassName"`
-	LDHName         string `json:"ldhName"`
+	ObjectClassName string          `json:"objectClassName"`
+	LDHName         string          `json:"ldhName"`
+	Entities        json.RawMessage `json:"entities"`
+	Links           json.RawMessage `json:"links"`
 	Events          []struct {
 		Action string `json:"eventAction"`
 		Date   string `json:"eventDate"`
@@ -44,52 +37,90 @@ type rdapResponse struct {
 	} `json:"nameservers"`
 	Status    []string `json:"status"`
 	SecureDNS struct {
-		DelegationSigned bool `json:"delegationSigned"`
+		DelegationSigned bool            `json:"delegationSigned"`
+		DSData           json.RawMessage `json:"dsData"`
+		KeyData          json.RawMessage `json:"keyData"`
 	} `json:"secureDNS"`
 }
 
-func rdapLookup(ctx context.Context, domain string) (*Result, error) {
-	return rdapLookupAt(ctx, rdapBaseURL, domain)
+// eppStatus maps an RDAP status to its EPP code (RFC 8056), the form WHOIS
+// uses, so a domain keeps the same labels whichever source answers.
+func eppStatus(status string) string {
+	switch strings.ToLower(status) {
+	case "active":
+		return "ok"
+	case "associated":
+		return "linked"
+	}
+
+	words := strings.Fields(status)
+	if len(words) < 2 {
+		return status
+	}
+	for i, word := range words {
+		word = strings.ToLower(word)
+		if i > 0 {
+			word = fmt.Sprintf("%s%s", strings.ToUpper(word[:1]), word[1:])
+		}
+		words[i] = word
+	}
+	return strings.Join(words, "")
 }
 
-func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+url.PathEscape(domain), nil)
+func rdapLookup(ctx context.Context, domain string) (*Result, error) {
+	base, err := rdapBootstrap.baseURL(ctx, domain)
 	if err != nil {
 		return nil, err
+	}
+	return rdapLookupAt(ctx, fmt.Sprintf("%s/domain/", strings.TrimSuffix(base, "/")), domain)
+}
+
+func rdapGet(ctx context.Context, target string) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, nil, err
 	}
 	req.Header.Set("Accept", "application/rdap+json")
 	req.Header.Set("User-Agent", userAgent)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNotFound {
-		return nil, fmt.Errorf("rdap: unexpected status %d", resp.StatusCode)
-	}
+
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("rdap: read: %w", err)
+		return 0, nil, fmt.Errorf("read: %w", err)
 	}
 	if len(body) > maxResponseBytes {
-		return nil, fmt.Errorf("rdap: response too large")
+		return 0, nil, fmt.Errorf("response too large")
+	}
+	return resp.StatusCode, body, nil
+}
+
+func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) {
+	return rdapQuery(ctx, fmt.Sprintf("%s%s", baseURL, url.PathEscape(domain)), domain)
+}
+
+func rdapQuery(ctx context.Context, target, domain string) (*Result, error) {
+	status, body, err := rdapGet(ctx, target)
+	if err != nil {
+		return nil, fmt.Errorf("rdap: %w", err)
+	}
+	if status != http.StatusOK && status != http.StatusNotFound {
+		return nil, fmt.Errorf("rdap: unexpected status %d", status)
 	}
 
-	if resp.StatusCode == http.StatusNotFound {
-		// rdap.org answers 404 for two different things: a domain that is not
-		// registered (authoritative "available") and a TLD it has no RDAP
-		// service for. Only the former is ErrNotRegistered; the latter must
-		// fall through to WHOIS.
+	if status == http.StatusNotFound {
+		// Only an RDAP error object proves the registry has no such domain; any
+		// other 404 may come from a proxy or a moved endpoint, so try WHOIS.
 		var e rdapError
 		if err := json.Unmarshal(body, &e); err != nil {
 			return nil, fmt.Errorf("rdap: invalid error response: %w", err)
 		}
 		if e.Code != http.StatusNotFound {
 			return nil, fmt.Errorf("rdap: missing or inconsistent error code")
-		}
-		if e.noService() {
-			return nil, fmt.Errorf("rdap: no service for %q", domain)
 		}
 		return &Result{Source: SourceRDAP, Registered: false}, ErrNotRegistered
 	}
@@ -109,7 +140,19 @@ func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) 
 		Source:     SourceRDAP,
 		Registered: true,
 		DNSSEC:     raw.SecureDNS.DelegationSigned,
-		Statuses:   raw.Status,
+	}
+
+	res.setRegistrar(raw.Entities, raw.Links)
+
+	for _, status := range raw.Status {
+		res.Statuses = append(res.Statuses, eppStatus(status))
+	}
+
+	for _, ds := range decodeEach[DSRecord](raw.SecureDNS.DSData) {
+		res.DSRecords = appendDS(res.DSRecords, ds)
+	}
+	for _, key := range decodeEach[KeyRecord](raw.SecureDNS.KeyData) {
+		res.KeyRecords = appendKey(res.KeyRecords, key)
 	}
 
 	for _, ns := range raw.Nameservers {
@@ -130,6 +173,8 @@ func rdapLookupAt(ctx context.Context, baseURL, domain string) (*Result, error) 
 			res.Updated = t
 		case "expiration":
 			res.Expiry = t
+		case "registrar expiration":
+			res.registrarExpiry = t
 		}
 	}
 

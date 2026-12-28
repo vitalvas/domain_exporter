@@ -3,7 +3,11 @@ package lookup
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type Source string
@@ -26,9 +30,49 @@ type Result struct {
 	Updated     time.Time
 	Expiry      time.Time
 	DNSSEC      bool
+	DSRecords   []DSRecord
+	KeyRecords  []KeyRecord
 	Nameservers []string
 	Statuses    []string
-	dnssecKnown bool
+
+	// The registry's view of who the registrar is.
+	RegistrarName string
+	RegistrarID   string // IANA registrar ID
+
+	// The registrar's own record, set by WithRegistrar. Both are nil when the
+	// registry names no registrar server.
+	Registrar    *Result
+	RegistrarErr error
+
+	registrarRDAP   string
+	registrarWHOIS  string
+	registrarExpiry time.Time
+}
+
+func (r *Result) UniqueNameservers() []string {
+	// Filter before lowercasing: ToLower turns invalid UTF-8 into valid U+FFFD.
+	names := uniqueValid(r.Nameservers)
+	for i, ns := range names {
+		names[i] = strings.TrimSuffix(strings.ToLower(ns), ".")
+	}
+	return uniqueValid(names)
+}
+
+func (r *Result) UniqueStatuses() []string {
+	return uniqueValid(r.Statuses)
+}
+
+// uniqueValid drops invalid UTF-8 because registries return it and neither
+// metric labels nor JSON can carry it.
+func uniqueValid(values []string) []string {
+	var unique []string
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value != "" && utf8.ValidString(value) && !slices.Contains(unique, value) {
+			unique = append(unique, value)
+		}
+	}
+	return unique
 }
 
 // Lookup resolves a domain: RDAP first, WHOIS on RDAP failure. A returned
@@ -39,14 +83,18 @@ func Lookup(ctx context.Context, domain string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res, err := rdapLookup(ctx, domain)
-	if err == nil || errors.Is(err, ErrNotRegistered) {
-		return res, err
+	res, rdapErr := rdapLookup(ctx, domain)
+	if rdapErr == nil || errors.Is(rdapErr, ErrNotRegistered) {
+		return res, rdapErr
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	// RDAP transport/parse failure: fall back to WHOIS.
-	return whoisLookup(ctx, domain)
+	res, err = whoisLookup(ctx, domain)
+	if err != nil && !errors.Is(err, ErrNotRegistered) {
+		return nil, fmt.Errorf("%w; %w", rdapErr, err)
+	}
+	return res, err
 }

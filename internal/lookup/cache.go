@@ -3,7 +3,6 @@ package lookup
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"go.vitalvas.com/gokit/arccache"
@@ -16,75 +15,36 @@ type entry struct {
 	err error
 }
 
-// Cache memoizes lookups per domain for a TTL, so frequent Prometheus scrapes
-// do not hammer WHOIS/RDAP servers. Both successes and failures are cached
-// (a failing lookup must not be retried on every scrape). Concurrent misses
-// for the same domain are collapsed into a single upstream lookup.
-type Cache struct {
-	ttl   time.Duration
-	fn    Func
-	arc   *arccache.ARC[string, entry]
-	mu    sync.Mutex
-	locks map[string]chan struct{} // active lookups only
-}
+// Long enough that a failing domain is not retried on every scrape, short enough
+// that a temporary registry error clears quickly.
+const failureTTL time.Duration = 5 * time.Minute
 
-// NewCache wraps fn with a TTL cache; ttl <= 0 disables caching.
-func NewCache(fn Func, ttl time.Duration) *Cache {
-	return &Cache{
-		ttl:   ttl,
-		fn:    fn,
-		arc:   arccache.New[string, entry](1024),
-		locks: make(map[string]chan struct{}),
-	}
-}
-
-// Get serves a fresh cached result, else performs the lookup. Only one lookup
-// per domain runs at a time; racing callers wait and share the result.
-func (c *Cache) Get(ctx context.Context, domain string) (*Result, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	if c.ttl <= 0 {
-		return c.fn(ctx, domain)
+// Cached wraps fn with a per-key cache; ttl <= 0 disables caching. Failures
+// are kept for at most failureTTL. Canceled and timed-out lookups are not cached.
+func Cached[K comparable](fn func(context.Context, K) (*Result, error), ttl time.Duration) func(context.Context, K) (*Result, error) {
+	if ttl <= 0 {
+		return fn
 	}
 
-	if e, ok := c.arc.Get(domain); ok {
-		return e.res, e.err
-	}
-
-	for {
+	cache := arccache.New[K, entry](1024)
+	return func(ctx context.Context, key K) (*Result, error) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		c.mu.Lock()
-		if e, ok := c.arc.Get(domain); ok {
-			c.mu.Unlock()
-			return e.res, e.err
-		}
-		if done, ok := c.locks[domain]; ok {
-			c.mu.Unlock()
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-done:
-				continue
+
+		e, err := cache.GetOrLoad(ctx, key, func(ctx context.Context) (entry, time.Duration, error) {
+			res, err := fn(ctx, key)
+			if err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
+				return entry{}, 0, err
 			}
+			if err != nil && !errors.Is(err, ErrNotRegistered) {
+				return entry{res: res, err: err}, min(ttl, failureTTL), nil
+			}
+			return entry{res: res, err: err}, ttl, nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		c.locks[domain] = make(chan struct{})
-		c.mu.Unlock()
-		break
+		return e.res, e.err
 	}
-	defer func() {
-		c.mu.Lock()
-		close(c.locks[domain])
-		delete(c.locks, domain)
-		c.mu.Unlock()
-	}()
-
-	res, err := c.fn(ctx, domain)
-	if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-		c.arc.Set(domain, entry{res: res, err: err}, c.ttl)
-	}
-
-	return res, err
 }

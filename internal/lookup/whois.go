@@ -51,16 +51,18 @@ var whoisDateFormats = []string{
 
 // Field label -> which Result date it fills. Lowercased for matching.
 var whoisDateLabels = map[string]string{
-	"registry expiry date":  "expiry",
-	"registrar expiry date": "expiry",
-	"expiry date":           "expiry",
-	"expiration date":       "expiry",
-	"paid-till":             "expiry",
-	"creation date":         "created",
-	"created":               "created",
-	"registered on":         "created",
-	"updated date":          "updated",
-	"last updated":          "updated",
+	"registrar expiry date":                  "registrar expiry",
+	"registrar registration expiration date": "registrar expiry",
+
+	"registry expiry date": "expiry",
+	"expiry date":          "expiry",
+	"expiration date":      "expiry",
+	"paid-till":            "expiry",
+	"creation date":        "created",
+	"created":              "created",
+	"registered on":        "created",
+	"updated date":         "updated",
+	"last updated":         "updated",
 }
 
 func whoisLookup(ctx context.Context, domain string) (*Result, error) {
@@ -69,6 +71,10 @@ func whoisLookup(ctx context.Context, domain string) (*Result, error) {
 		return nil, err
 	}
 
+	return whoisRecord(ctx, server, domain)
+}
+
+func whoisRecord(ctx context.Context, server, domain string) (*Result, error) {
 	raw, err := whoisQuery(ctx, server, domain)
 	if err != nil {
 		return nil, err
@@ -88,15 +94,6 @@ func whoisLookup(ctx context.Context, domain string) (*Result, error) {
 	}
 	res.Source = SourceWHOIS
 	res.Registered = true
-
-	// Follow registrar referral only when the registry response lacked expiry.
-	if res.Expiry.IsZero() {
-		if ref := findField(raw, "registrar whois server"); ref != "" && ref != server {
-			if raw2, err := whoisQuery(ctx, ref, domain); err == nil && checkWhoisDomain(raw2, domain) == nil && !isNoMatch(raw2) {
-				merge(res, parseWhois(raw2))
-			}
-		}
-	}
 
 	return res, nil
 }
@@ -181,7 +178,14 @@ func parseWhois(raw string) *Result {
 			}
 		case "dnssec":
 			res.DNSSEC = isSigned(val)
-			res.dnssecKnown = true
+		case "dnssec ds data":
+			res.DSRecords = appendDS(res.DSRecords, parseDS(val))
+		case "registrar":
+			res.RegistrarName = strings.ToValidUTF8(val, "")
+		case "registrar iana id":
+			res.RegistrarID = strings.ToValidUTF8(val, "")
+		case "registrar whois server":
+			res.registrarWHOIS = val
 		}
 
 		if which, ok := whoisDateLabels[key]; ok {
@@ -189,6 +193,8 @@ func parseWhois(raw string) *Result {
 				switch which {
 				case "expiry":
 					res.Expiry = t
+				case "registrar expiry":
+					res.registrarExpiry = t
 				case "created":
 					res.Created = t
 				case "updated":
@@ -198,29 +204,6 @@ func parseWhois(raw string) *Result {
 		}
 	}
 	return res
-}
-
-// merge fills zero-value fields of dst from a registrar-referral response.
-func merge(dst, src *Result) {
-	if !dst.dnssecKnown && src.dnssecKnown {
-		dst.DNSSEC = src.DNSSEC
-		dst.dnssecKnown = true
-	}
-	if dst.Expiry.IsZero() {
-		dst.Expiry = src.Expiry
-	}
-	if dst.Created.IsZero() {
-		dst.Created = src.Created
-	}
-	if dst.Updated.IsZero() {
-		dst.Updated = src.Updated
-	}
-	if len(dst.Nameservers) == 0 {
-		dst.Nameservers = src.Nameservers
-	}
-	if len(dst.Statuses) == 0 {
-		dst.Statuses = src.Statuses
-	}
 }
 
 func splitField(line string) (key, val string, ok bool) {

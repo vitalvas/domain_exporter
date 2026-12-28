@@ -134,29 +134,6 @@ func TestIsNoMatch(t *testing.T) {
 	})
 }
 
-func TestMerge(t *testing.T) {
-	dst := &Result{Created: time.Unix(1, 0)}
-	src := &Result{
-		Expiry:      time.Unix(2, 0),
-		Created:     time.Unix(99, 0),
-		Nameservers: []string{"ns.example.com"},
-	}
-	merge(dst, src)
-
-	assert.Equal(t, time.Unix(2, 0), dst.Expiry, "fills zero field")
-	assert.Equal(t, time.Unix(1, 0), dst.Created, "keeps existing field")
-	assert.Equal(t, []string{"ns.example.com"}, dst.Nameservers)
-}
-
-func TestMergeDNSSEC(t *testing.T) {
-	res := parseWhois("Domain Name: example.com\n")
-	merge(res, parseWhois("DNSSEC: signedDelegation\n"))
-	assert.True(t, res.DNSSEC)
-	res = parseWhois("DNSSEC: unsigned\n")
-	merge(res, parseWhois("DNSSEC: signedDelegation\n"))
-	assert.False(t, res.DNSSEC, "explicit registry data wins")
-}
-
 // fakeWhois starts a local TCP server on 127.0.0.1 that replies with the body
 // keyed by the queried domain (case-insensitive). It rewrites whoisPort and
 // ianaWhoisServer so all lookup queries hit it, restoring both on cleanup.

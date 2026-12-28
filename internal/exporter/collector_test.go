@@ -63,7 +63,7 @@ func TestCollectorDescribe(t *testing.T) {
 		require.NoError(t, desc.Err())
 		n++
 	}
-	assert.Equal(t, 10, n, "all metric descriptors described")
+	assert.Equal(t, 18, n, "all metric descriptors described")
 }
 
 func TestCollectorCollect(t *testing.T) {
@@ -104,6 +104,8 @@ func TestEmit(t *testing.T) {
 			Created:     time.Unix(100, 0),
 			Updated:     time.Unix(500, 0),
 			DNSSEC:      true,
+			DSRecords:   []lookup.DSRecord{{KeyTag: 2371, Algorithm: 13, DigestType: 2, Digest: "AB01"}},
+			KeyRecords:  []lookup.KeyRecord{{Flags: 257, Protocol: 3, Algorithm: 13, PublicKey: "AA=="}},
 			Nameservers: []string{"ns1.example.com", "ns2.example.com"},
 			Statuses:    []string{"clientTransferProhibited"},
 		}
@@ -114,6 +116,8 @@ func TestEmit(t *testing.T) {
 			`domain_registered{domain="example.com"} 1`,
 			`domain_lookup_source{domain="example.com",source="whois"} 1`,
 			`domain_dnssec_enabled{domain="example.com"} 1`,
+			`domain_dnssec_ds_info{algorithm="13",digest="AB01",digest_type="2",domain="example.com",key_tag="2371"} 1`,
+			`domain_dnssec_key_info{algorithm="13",domain="example.com",flags="257",protocol="3",public_key="AA=="} 1`,
 			`domain_expiry_timestamp{domain="example.com"} 1000`,
 			`domain_created_timestamp{domain="example.com"} 100`,
 			`domain_updated_timestamp{domain="example.com"} 500`,
@@ -121,6 +125,45 @@ func TestEmit(t *testing.T) {
 			`domain_nameserver_info{domain="example.com",nameserver="ns2.example.com"} 1`,
 			`domain_status_info{domain="example.com",status="clientTransferProhibited"} 1`,
 		}, lines)
+	})
+
+	t.Run("registrar data has its own metrics", func(t *testing.T) {
+		res := &lookup.Result{
+			Source:        lookup.SourceRDAP,
+			Registered:    true,
+			Expiry:        time.Unix(2000, 0),
+			RegistrarName: "Example Registrar, LLC",
+			RegistrarID:   "146",
+			Registrar: &lookup.Result{
+				Expiry:      time.Unix(1000, 0),
+				DSRecords:   []lookup.DSRecord{{KeyTag: 1, Algorithm: 13, DigestType: 2, Digest: "AB01"}},
+				Nameservers: []string{"NS1.example.com."},
+				Statuses:    []string{"ok"},
+			},
+		}
+		lines := collect(t, "example.com", res, nil, 0)
+		assert.Subset(t, lines, []string{
+			`domain_expiry_timestamp{domain="example.com"} 2000`,
+			`domain_registrar_info{domain="example.com",iana_id="146",registrar="Example Registrar, LLC"} 1`,
+			`domain_registrar_probe_success{domain="example.com"} 1`,
+			`domain_registrar_expiry_timestamp{domain="example.com"} 1000`,
+			`domain_registrar_dnssec_ds_info{algorithm="13",digest="AB01",digest_type="2",domain="example.com",key_tag="1"} 1`,
+			`domain_registrar_nameserver_info{domain="example.com",nameserver="ns1.example.com"} 1`,
+			`domain_registrar_status_info{domain="example.com",status="ok"} 1`,
+		})
+	})
+
+	t.Run("registrar failure keeps the domain successful", func(t *testing.T) {
+		res := &lookup.Result{Registered: true, RegistrarErr: errors.New("boom")}
+		lines := collect(t, "example.com", res, nil, 0)
+		assert.Contains(t, lines, `domain_probe_success{domain="example.com"} 1`)
+		assert.Contains(t, lines, `domain_registrar_probe_success{domain="example.com"} 0`)
+	})
+
+	t.Run("no registrar metrics without a registrar", func(t *testing.T) {
+		for _, l := range collect(t, "example.com", &lookup.Result{Registered: true}, nil, 0) {
+			assert.NotContains(t, l, "domain_registrar_")
+		}
 	})
 
 	t.Run("zero timestamps are omitted", func(t *testing.T) {

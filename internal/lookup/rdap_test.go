@@ -63,7 +63,7 @@ func TestRDAPParse(t *testing.T) {
 		assert.Equal(t, time.Date(2026, 5, 15, 5, 47, 28, 0, time.UTC), res.Updated)
 		assert.True(t, res.DNSSEC)
 		assert.Equal(t, []string{"bob.ns.cloudflare.com", "emma.ns.cloudflare.com"}, res.Nameservers)
-		assert.Equal(t, []string{"client transfer prohibited"}, res.Statuses)
+		assert.Equal(t, []string{"clientTransferProhibited"}, res.Statuses)
 	})
 
 	t.Run("not registered returns ErrNotRegistered", func(t *testing.T) {
@@ -78,18 +78,6 @@ func TestRDAPParse(t *testing.T) {
 		assert.False(t, res.Registered)
 	})
 
-	t.Run("404 with no-service title is not ErrNotRegistered", func(t *testing.T) {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"errorCode":404,"title":"No RDAP service is available for this resource"}`))
-		}))
-		defer srv.Close()
-
-		_, err := rdapLookupAt(context.Background(), baseURL(srv), "ngdns.io")
-		require.Error(t, err)
-		assert.NotErrorIs(t, err, ErrNotRegistered, "must fall through to WHOIS")
-	})
-
 	t.Run("server error", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(http.StatusInternalServerError)
@@ -100,6 +88,21 @@ func TestRDAPParse(t *testing.T) {
 		require.Error(t, err)
 		assert.False(t, errors.Is(err, ErrNotRegistered))
 	})
+}
+
+func TestEPPStatus(t *testing.T) {
+	for rdap, want := range map[string]string{
+		"client transfer prohibited": "clientTransferProhibited",
+		"Server Hold":                "serverHold",
+		"redemption period":          "redemptionPeriod",
+		"active":                     "ok",
+		"associated":                 "linked",
+		"inactive":                   "inactive",
+		"clientHold":                 "clientHold",
+		"":                           "",
+	} {
+		assert.Equal(t, want, eppStatus(rdap), rdap)
+	}
 }
 
 func TestRDAPRejectsInvalidResponses(t *testing.T) {

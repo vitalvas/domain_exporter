@@ -12,7 +12,7 @@ import (
 type Config struct {
 	ListenAddr string        `yaml:"listen_addr" default:":9222"`
 	Timeout    time.Duration `yaml:"timeout" default:"10s"`
-	CacheTTL   time.Duration `yaml:"cache_ttl" default:"1h"`
+	CacheTTL   time.Duration `yaml:"cache_ttl" default:"6h"`
 	Domains    []string      `yaml:"domains"`
 }
 

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,17 @@ func TestHandler(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 
+	t.Run("mcp endpoint is served", func(t *testing.T) {
+		h := Handler(nil, time.Second, time.Hour)
+		rec := httptest.NewRecorder()
+		body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
+		req := httptest.NewRequest(http.MethodPost, "/mcp", body)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		h.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusOK, rec.Code)
+		assert.Contains(t, rec.Body.String(), "domain_list")
+	})
 }
 
 func TestProbeRejectsInvalidTarget(t *testing.T) {

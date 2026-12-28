@@ -3,147 +3,157 @@ package lookup
 import (
 	"context"
 	"errors"
-	"sync"
-	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
-func TestCache(t *testing.T) {
-	ctx := context.Background()
-
-	t.Run("hit within TTL does not call upstream twice", func(t *testing.T) {
-		var calls int32
-		c := NewCache(func(context.Context, string) (*Result, error) {
-			atomic.AddInt32(&calls, 1)
+func TestCached(t *testing.T) {
+	t.Run("success is cached", func(t *testing.T) {
+		calls := 0
+		get := Cached(func(_ context.Context, domain string) (*Result, error) {
+			calls++
+			assert.Equal(t, "example.com", domain)
 			return &Result{Registered: true}, nil
 		}, time.Hour)
 
-		for i := 0; i < 5; i++ {
-			res, err := c.Get(ctx, "example.com")
+		for range 3 {
+			res, err := get(t.Context(), "example.com")
 			require.NoError(t, err)
 			assert.True(t, res.Registered)
 		}
-		assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "only first Get hits upstream")
+		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("errors are cached", func(t *testing.T) {
-		var calls int32
+	t.Run("failure is cached", func(t *testing.T) {
+		calls := 0
 		wantErr := errors.New("boom")
-		c := NewCache(func(context.Context, string) (*Result, error) {
-			atomic.AddInt32(&calls, 1)
+		get := Cached(func(context.Context, string) (*Result, error) {
+			calls++
 			return nil, wantErr
 		}, time.Hour)
 
-		for i := 0; i < 3; i++ {
-			_, err := c.Get(ctx, "example.com")
+		for range 3 {
+			_, err := get(t.Context(), "example.com")
 			assert.ErrorIs(t, err, wantErr)
 		}
-		assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "failed lookup is not retried per scrape")
+		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("distinct domains cached independently", func(t *testing.T) {
-		var calls int32
-		c := NewCache(func(context.Context, string) (*Result, error) {
-			atomic.AddInt32(&calls, 1)
-			return &Result{}, nil
+	t.Run("not registered keeps its result", func(t *testing.T) {
+		calls := 0
+		get := Cached(func(context.Context, string) (*Result, error) {
+			calls++
+			return &Result{Source: SourceRDAP}, ErrNotRegistered
 		}, time.Hour)
 
-		_, _ = c.Get(ctx, "a.com")
-		_, _ = c.Get(ctx, "b.com")
-		_, _ = c.Get(ctx, "a.com")
-		assert.Equal(t, int32(2), atomic.LoadInt32(&calls))
+		for range 2 {
+			res, err := get(t.Context(), "example.com")
+			require.ErrorIs(t, err, ErrNotRegistered)
+			assert.Equal(t, SourceRDAP, res.Source)
+		}
+		assert.Equal(t, 1, calls)
 	})
 
-	t.Run("ttl<=0 disables caching", func(t *testing.T) {
-		var calls int32
-		c := NewCache(func(context.Context, string) (*Result, error) {
-			atomic.AddInt32(&calls, 1)
-			return &Result{}, nil
-		}, 0)
+	for _, tc := range []struct {
+		name  string
+		err   error
+		ttl   time.Duration
+		fresh time.Duration
+	}{
+		{"failure expires after 5 minutes", errors.New("boom"), 6 * time.Hour, 5 * time.Minute},
+		{"failure never outlives a shorter ttl", errors.New("boom"), time.Minute, time.Minute},
+		{"not registered uses the full ttl", ErrNotRegistered, 6 * time.Hour, 6 * time.Hour},
+		{"success uses the full ttl", nil, 6 * time.Hour, 6 * time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				calls := 0
+				get := Cached(func(context.Context, string) (*Result, error) {
+					calls++
+					return &Result{}, tc.err
+				}, tc.ttl)
 
-		_, _ = c.Get(ctx, "example.com")
-		_, _ = c.Get(ctx, "example.com")
-		assert.Equal(t, int32(2), atomic.LoadInt32(&calls))
-	})
+				_, err := get(t.Context(), "example.com")
+				require.ErrorIs(t, err, tc.err)
 
-	t.Run("expired entry is refetched", func(t *testing.T) {
-		var calls int32
-		c := NewCache(func(context.Context, string) (*Result, error) {
-			atomic.AddInt32(&calls, 1)
-			return &Result{}, nil
-		}, 20*time.Millisecond)
+				time.Sleep(tc.fresh - time.Second)
+				_, err = get(t.Context(), "example.com")
+				require.ErrorIs(t, err, tc.err)
+				assert.Equal(t, 1, calls, "still cached")
 
-		_, _ = c.Get(ctx, "example.com")
-		time.Sleep(40 * time.Millisecond)
-		_, _ = c.Get(ctx, "example.com")
-		assert.Equal(t, int32(2), atomic.LoadInt32(&calls))
-	})
+				time.Sleep(2 * time.Second)
+				_, err = get(t.Context(), "example.com")
+				require.ErrorIs(t, err, tc.err)
+				assert.Equal(t, 2, calls, "expired")
+			})
+		})
+	}
 
-	t.Run("concurrent misses collapse to one upstream call", func(t *testing.T) {
-		var calls int32
-		c := NewCache(func(context.Context, string) (*Result, error) {
-			atomic.AddInt32(&calls, 1)
-			time.Sleep(20 * time.Millisecond) // widen the race window
+	for _, ctxErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(ctxErr.Error(), func(t *testing.T) {
+			calls := 0
+			get := Cached(func(context.Context, string) (*Result, error) {
+				calls++
+				if calls == 1 {
+					return nil, ctxErr
+				}
+				return &Result{Registered: true}, nil
+			}, time.Hour)
+
+			_, err := get(t.Context(), "example.com")
+			require.ErrorIs(t, err, ctxErr)
+			_, err = get(t.Context(), "example.com")
+			require.NoError(t, err)
+			assert.Equal(t, 2, calls)
+		})
+	}
+
+	t.Run("failure after the context ended is not cached", func(t *testing.T) {
+		calls := 0
+		ctx, cancel := context.WithCancel(t.Context())
+		get := Cached(func(context.Context, string) (*Result, error) {
+			calls++
+			if calls == 1 {
+				cancel()
+				return nil, errors.New("connection closed")
+			}
 			return &Result{Registered: true}, nil
 		}, time.Hour)
 
-		var wg sync.WaitGroup
-		for i := 0; i < 20; i++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				_, err := c.Get(ctx, "example.com")
-				assert.NoError(t, err)
-			}()
-		}
-		wg.Wait()
-		assert.Equal(t, int32(1), atomic.LoadInt32(&calls), "singleflight per domain")
+		_, err := get(ctx, "example.com")
+		require.Error(t, err)
+		_, err = get(t.Context(), "example.com")
+		require.NoError(t, err)
+		assert.Equal(t, 2, calls)
 	})
-}
 
-func TestCacheCanceledWaiterAndCleanup(t *testing.T) {
-	started, release := make(chan struct{}), make(chan struct{})
-	c := NewCache(func(context.Context, string) (*Result, error) {
-		close(started)
-		<-release
-		return &Result{Registered: true}, nil
-	}, time.Hour)
-	done := make(chan struct{})
-	go func() { defer close(done); _, _ = c.Get(context.Background(), "example.com") }()
-	<-started
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	waiter := make(chan error, 1)
-	go func() { _, err := c.Get(ctx, "example.com"); waiter <- err }()
-	select {
-	case err := <-waiter:
-		assert.ErrorIs(t, err, context.DeadlineExceeded)
-	case <-time.After(time.Second):
-		t.Error("cache waiter ignored its deadline")
-	}
-	close(release)
-	<-done
-	c.mu.Lock()
-	assert.Empty(t, c.locks)
-	c.mu.Unlock()
-}
+	t.Run("ended context skips the lookup", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		get := Cached(func(context.Context, string) (*Result, error) {
+			t.Error("lookup must not run")
+			return nil, nil
+		}, time.Hour)
 
-func TestCacheDoesNotCacheCancellation(t *testing.T) {
-	calls := 0
-	c := NewCache(func(context.Context, string) (*Result, error) {
-		calls++
-		if calls == 1 {
-			return nil, context.Canceled
+		_, err := get(ctx, "example.com")
+		assert.ErrorIs(t, err, context.Canceled)
+	})
+
+	t.Run("zero ttl disables caching", func(t *testing.T) {
+		calls := 0
+		get := Cached(func(context.Context, string) (*Result, error) {
+			calls++
+			return &Result{}, nil
+		}, 0)
+
+		for range 2 {
+			_, err := get(t.Context(), "example.com")
+			require.NoError(t, err)
 		}
-		return &Result{Registered: true}, nil
-	}, time.Hour)
-	_, err := c.Get(context.Background(), "example.com")
-	require.ErrorIs(t, err, context.Canceled)
-	_, err = c.Get(context.Background(), "example.com")
-	require.NoError(t, err)
-	assert.Equal(t, 2, calls)
+		assert.Equal(t, 2, calls)
+	})
 }

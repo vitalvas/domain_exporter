@@ -17,7 +17,7 @@ func TestLoad(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, ":9222", cfg.ListenAddr)
 		assert.Equal(t, 10*time.Second, cfg.Timeout)
-		assert.Equal(t, time.Hour, cfg.CacheTTL)
+		assert.Equal(t, 6*time.Hour, cfg.CacheTTL)
 		assert.Empty(t, cfg.Domains)
 	})
 

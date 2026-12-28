@@ -8,6 +8,7 @@ import (
 
 	"go.vitalvas.com/domain_exporter/internal/config"
 	"go.vitalvas.com/domain_exporter/internal/lookup"
+	"go.vitalvas.com/domain_exporter/internal/mcpserver"
 	"go.vitalvas.com/gokit/prometheus"
 )
 
@@ -30,16 +31,17 @@ func Serve(cfg *config.Config) error {
 	return srv.ListenAndServe()
 }
 
-// Handler wires the static /metrics endpoint (configured domain list) and the
-// blackbox-style /probe?target= endpoint onto a stdlib mux. A single cache is
-// shared across both endpoints so repeated scrapes reuse lookup results.
+// Handler wires the static /metrics endpoint (configured domain list), the
+// blackbox-style /probe?target= endpoint and the /mcp endpoint onto a stdlib
+// mux. A single cache is shared across all of them so repeated scrapes and tool
+// calls reuse lookup results.
 func Handler(domains []string, timeout, cacheTTL time.Duration) http.Handler {
-	cache := lookup.NewCache(lookup.Lookup, cacheTTL)
+	lookupFn := lookup.WithRegistrar(lookup.Cached(lookup.Lookup, cacheTTL), cacheTTL)
 	mux := http.NewServeMux()
 
 	if len(domains) > 0 {
 		mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
-			serveMetrics(w, r, domains, timeout, cache.Get)
+			serveMetrics(w, r, domains, timeout, lookupFn)
 		})
 	}
 
@@ -54,8 +56,10 @@ func Handler(domains []string, timeout, cacheTTL time.Duration) http.Handler {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		serveMetrics(w, r, []string{target}, timeout, cache.Get)
+		serveMetrics(w, r, []string{target}, timeout, lookupFn)
 	})
+
+	mux.Handle("/mcp", mcpserver.NewHandler(domains, timeout, lookupFn))
 
 	return mux
 }
