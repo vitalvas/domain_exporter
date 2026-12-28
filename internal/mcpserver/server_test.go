@@ -22,7 +22,7 @@ import (
 func connect(t *testing.T, domains []string, timeout time.Duration, fn lookup.Func) *mcp.ClientSession {
 	t.Helper()
 
-	srv := httptest.NewServer(NewHandler(domains, timeout, fn))
+	srv := httptest.NewServer(NewHandler(domains, timeout, fn, "1.2.3"))
 	t.Cleanup(srv.Close)
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
@@ -62,12 +62,17 @@ func errorText(t *testing.T, res *mcp.CallToolResult) string {
 	return text.Text
 }
 
+func TestServerVersion(t *testing.T) {
+	session := connect(t, nil, time.Second, nil)
+	assert.Equal(t, "1.2.3", session.InitializeResult().ServerInfo.Version)
+}
+
 func TestTools(t *testing.T) {
 	session := connect(t, nil, time.Second, nil)
 	res, err := session.ListTools(t.Context(), nil)
 	require.NoError(t, err)
 
-	var names []string
+	names := make([]string, 0, len(res.Tools))
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
 		assert.NotEmpty(t, tool.Description)
@@ -229,7 +234,7 @@ func TestDomainList(t *testing.T) {
 	})
 
 	t.Run("runs five lookups at once and keeps config order", func(t *testing.T) {
-		var domains []string
+		domains := make([]string, 0, 12)
 		for i := range 12 {
 			domains = append(domains, fmt.Sprintf("d%d.com", i))
 		}
@@ -270,7 +275,7 @@ func TestDomainList(t *testing.T) {
 		}
 		require.NoError(t, json.Unmarshal([]byte(structured(t, call(t, session, "domain_list", nil))), &out))
 
-		var got []string
+		got := make([]string, 0, len(out.Domains))
 		for _, d := range out.Domains {
 			assert.Empty(t, d.Error)
 			got = append(got, d.Domain)
@@ -281,7 +286,7 @@ func TestDomainList(t *testing.T) {
 }
 
 func TestHandlerAcceptsForwardedHost(t *testing.T) {
-	srv := httptest.NewServer(NewHandler(nil, time.Second, nil))
+	srv := httptest.NewServer(NewHandler(nil, time.Second, nil, "1.2.3"))
 	defer srv.Close()
 
 	body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)

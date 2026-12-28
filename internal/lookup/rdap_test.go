@@ -110,10 +110,16 @@ func TestRDAPRejectsInvalidResponses(t *testing.T) {
 		body   string
 		status int
 	}{
-		{"{}", 200}, {"null", 200}, {`{"objectClassName":"entity"}`, 200},
-		{fmt.Sprintf("%s trailing", rdapBody), 200}, {strings.Repeat("x", maxResponseBytes+1), 200},
+		{"{}", 200},
+		{"null", 200},
+		{`{"objectClassName":"entity"}`, 200},
+		{fmt.Sprintf("%s trailing", rdapBody), 200},
+		{strings.Repeat("x", maxResponseBytes+1), 200},
 		{"<html>proxy not found</html>", 404},
-		{"", 404}, {"{}", 404}, {"null", 404}, {`{"errorCode":500}`, 404},
+		{"", 404},
+		{"{}", 404},
+		{"null", 404},
+		{`{"errorCode":500}`, 404},
 		{`{"objectClassName":"domain"}`, 200},
 		{strings.Replace(rdapBody, `"ldhName": "example.com"`, `"ldhName": "other.com"`, 1), 200},
 	} {

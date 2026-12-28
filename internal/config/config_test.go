@@ -33,7 +33,7 @@ func TestLoad(t *testing.T) {
 	})
 
 	t.Run("env overrides file", func(t *testing.T) {
-		t.Setenv("DOMAIN_EXPORTER_LISTEN_ADDR", ":7000") // prefix + yaml tag name
+		t.Setenv("DOMAIN_EXPORTER_LISTEN_ADDR", ":7000") // prefix + tag name
 
 		dir := t.TempDir()
 		path := filepath.Join(dir, "config.yaml")

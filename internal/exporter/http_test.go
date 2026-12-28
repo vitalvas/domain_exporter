@@ -3,7 +3,6 @@ package exporter
 import (
 	"context"
 	"fmt"
-	"go.vitalvas.com/domain_exporter/internal/lookup"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -11,26 +10,28 @@ import (
 	"testing"
 	"time"
 
+	"go.vitalvas.com/domain_exporter/internal/lookup"
+
 	"github.com/stretchr/testify/assert"
 )
 
 func TestHandler(t *testing.T) {
 	t.Run("probe without target returns 400", func(t *testing.T) {
-		h := Handler(nil, time.Second, time.Hour)
+		h := Handler(nil, time.Second, time.Hour, "1.2.3")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/probe?", nil))
 		assert.Equal(t, http.StatusBadRequest, rec.Code)
 	})
 
 	t.Run("metrics route absent when no domains configured", func(t *testing.T) {
-		h := Handler(nil, time.Second, time.Hour)
+		h := Handler(nil, time.Second, time.Hour, "1.2.3")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 		assert.Equal(t, http.StatusNotFound, rec.Code)
 	})
 
 	t.Run("mcp endpoint is served", func(t *testing.T) {
-		h := Handler(nil, time.Second, time.Hour)
+		h := Handler(nil, time.Second, time.Hour, "1.2.3")
 		rec := httptest.NewRecorder()
 		body := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`)
 		req := httptest.NewRequest(http.MethodPost, "/mcp", body)
@@ -43,7 +44,7 @@ func TestHandler(t *testing.T) {
 }
 
 func TestProbeRejectsInvalidTarget(t *testing.T) {
-	h := Handler(nil, time.Second, time.Hour)
+	h := Handler(nil, time.Second, time.Hour, "1.2.3")
 	for _, target := range []string{"https://example.com", "example.com\r\nother.com", "example.com?x=y", "127.0.0.1"} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/probe?target=%s", url.QueryEscape(target)), nil))

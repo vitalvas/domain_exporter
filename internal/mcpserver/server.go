@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"runtime/debug"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -74,13 +73,10 @@ type server struct {
 	lookupFn lookup.Func
 }
 
-func NewHandler(domains []string, timeout time.Duration, lookupFn lookup.Func) http.Handler {
+func NewHandler(domains []string, timeout time.Duration, lookupFn lookup.Func, version string) http.Handler {
 	s := &server{domains: domains, timeout: timeout, lookupFn: lookupFn}
 
-	impl := &mcp.Implementation{Name: "domain_exporter"}
-	if info, ok := debug.ReadBuildInfo(); ok {
-		impl.Version = info.Main.Version
-	}
+	impl := &mcp.Implementation{Name: "domain_exporter", Version: version}
 
 	srv := mcp.NewServer(impl, nil)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -190,7 +186,7 @@ func newRegistrarRecord(res *lookup.Result) *registrarRecord {
 }
 
 func dsRecords(values []lookup.DSRecord) []dsRecord {
-	var records []dsRecord
+	records := make([]dsRecord, 0, len(values))
 	for _, ds := range values {
 		records = append(records, dsRecord(ds))
 	}
