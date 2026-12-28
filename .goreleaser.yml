@@ -40,6 +40,15 @@ nfpms:
       - deb
     section: utils
     priority: optional
+    contents:
+      - src: packaging/lib/systemd/system/domain-exporter.service
+        dst: /lib/systemd/system/domain-exporter.service
+        file_info:
+          mode: 0644
+          owner: root
+          group: root
+    scripts:
+      postinstall: packaging/postinstall.sh
 checksum:
   name_template: checksums.txt
   algorithm: sha256
