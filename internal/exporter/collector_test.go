@@ -13,7 +13,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/assert"
-	"github.com/vitalvas/domain_exporter/internal/lookup"
+	"go.vitalvas.com/domain_exporter/internal/lookup"
 )
 
 // render turns a collected metric into a stable "name{k=v,...} value" string.

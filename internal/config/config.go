@@ -5,8 +5,8 @@ import (
 	"os"
 	"time"
 
-	"github.com/vitalvas/domain_exporter/internal/lookup"
-	"github.com/vitalvas/gokit/xconfig"
+	"go.vitalvas.com/domain_exporter/internal/lookup"
+	"go.vitalvas.com/gokit/xconfig"
 )
 
 type Config struct {

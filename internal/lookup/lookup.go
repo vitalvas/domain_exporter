@@ -1,5 +1,3 @@
-// Package lookup resolves domain registration data via RDAP (preferred) with
-// a WHOIS fallback. All exposed metrics derive from a single Result.
 package lookup
 
 import (

@@ -5,8 +5,8 @@ import (
 	"log/slog"
 	"os"
 
-	"github.com/vitalvas/domain_exporter/internal/config"
-	"github.com/vitalvas/domain_exporter/internal/exporter"
+	"go.vitalvas.com/domain_exporter/internal/config"
+	"go.vitalvas.com/domain_exporter/internal/exporter"
 )
 
 func main() {

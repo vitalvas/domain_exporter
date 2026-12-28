@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/vitalvas/gokit/arccache"
+	"go.vitalvas.com/gokit/arccache"
 )
 
 type Func func(context.Context, string) (*Result, error)

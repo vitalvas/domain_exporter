@@ -3,7 +3,7 @@ package exporter
 import (
 	"context"
 	"fmt"
-	"github.com/vitalvas/domain_exporter/internal/lookup"
+	"go.vitalvas.com/domain_exporter/internal/lookup"
 	"net/http"
 	"net/http/httptest"
 	"net/url"

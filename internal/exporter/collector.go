@@ -1,4 +1,3 @@
-// Package exporter turns domain lookups into Prometheus metrics.
 package exporter
 
 import (
@@ -9,7 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/vitalvas/domain_exporter/internal/lookup"
+	"go.vitalvas.com/domain_exporter/internal/lookup"
 )
 
 var (

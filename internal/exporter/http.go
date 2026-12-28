@@ -8,8 +8,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"github.com/vitalvas/domain_exporter/internal/config"
-	"github.com/vitalvas/domain_exporter/internal/lookup"
+	"go.vitalvas.com/domain_exporter/internal/config"
+	"go.vitalvas.com/domain_exporter/internal/lookup"
 )
 
 // Serve builds the handler from cfg and blocks serving HTTP until the server
